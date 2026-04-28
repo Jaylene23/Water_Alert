@@ -7,6 +7,19 @@ if (isLoggedIn()) {
     exit;
 }
 
+// Check if there are any users in the database
+$userCount = 0;
+$result = $conn->query("SELECT COUNT(*) as count FROM users");
+if ($result) {
+    $userCount = $result->fetch_assoc()['count'];
+}
+
+// If NO users exist, redirect to admin registration page
+if ($userCount == 0) {
+    header("Location: admin_register.php");
+    exit;
+}
+
 $error         = '';
 $selected_role = $_POST['role'] ?? 'user';
 
@@ -84,7 +97,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $user_id_field = isset($user['user_id']) ? 'user_id' : 'id';
         $user_id = $user[$user_id_field];
         
-        // IMPORTANT: Use password_verify() for bcrypt hashes
+        // Use password_verify for bcrypt hashes
         if (password_verify($pass, $user['password'])) {
             // SUCCESSFUL LOGIN - Log it
             $_SESSION['user'] = $user['username'];
