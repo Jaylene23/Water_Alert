@@ -73,13 +73,25 @@ function getDeviceInfo() {
     ];
 }
 
-// Function to log user actions
+// FIXED: Function to log user actions without bind_param reference issues
 function logUserAction($conn, $user_id, $action, $details = null) {
     $device_info = getDeviceInfo();
     
-    $stmt = $conn->prepare("INSERT INTO user_logs (user_id, action, ip_address, user_agent, device_type, browser, os, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-    $stmt->bind_param("isssssss", $user_id, $action, $device_info['ip_address'], $device_info['user_agent'], $device_info['device_type'], $device_info['browser'], $device_info['os'], $details);
-    return $stmt->execute();
+    // Escape strings to prevent SQL injection
+    $ip = $conn->real_escape_string($device_info['ip_address']);
+    $ua = $conn->real_escape_string($device_info['user_agent']);
+    $device = $conn->real_escape_string($device_info['device_type']);
+    $browser = $conn->real_escape_string($device_info['browser']);
+    $os = $conn->real_escape_string($device_info['os']);
+    $details = $conn->real_escape_string($details ?? '');
+    
+    // Handle NULL user_id
+    $user_id_value = ($user_id === null) ? 'NULL' : (int)$user_id;
+    
+    $query = "INSERT INTO user_logs (user_id, action, ip_address, user_agent, device_type, browser, os, details) 
+              VALUES ($user_id_value, '$action', '$ip', '$ua', '$device', '$browser', '$os', '$details')";
+    
+    return $conn->query($query);
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -122,9 +134,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = "No account found for that username and role.";
         // Log failed login attempt (user_id = NULL since user doesn't exist)
         $device_info = getDeviceInfo();
-        $stmt = $conn->prepare("INSERT INTO user_logs (user_id, action, ip_address, user_agent, device_type, browser, os, details) VALUES (NULL, 'failed_login', ?, ?, ?, ?, ?, ?)");
-        $stmt->bind_param("ssssss", $device_info['ip_address'], $device_info['user_agent'], $device_info['device_type'], $device_info['browser'], $device_info['os'], "No account found for username: {$uname} with role: {$role}");
-        $stmt->execute();
+        
+        $ip = $conn->real_escape_string($device_info['ip_address']);
+        $ua = $conn->real_escape_string($device_info['user_agent']);
+        $device = $conn->real_escape_string($device_info['device_type']);
+        $browser = $conn->real_escape_string($device_info['browser']);
+        $os = $conn->real_escape_string($device_info['os']);
+        $details = $conn->real_escape_string("No account found for username: {$uname} with role: {$role}");
+        
+        $query = "INSERT INTO user_logs (user_id, action, ip_address, user_agent, device_type, browser, os, details) 
+                  VALUES (NULL, 'failed_login', '$ip', '$ua', '$device', '$browser', '$os', '$details')";
+        $conn->query($query);
     }
 }
 
