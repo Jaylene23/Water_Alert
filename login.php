@@ -74,23 +74,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $pass  = trim($_POST['password'] ?? '');
     $role  = trim($_POST['role'] ?? '');
     
-    // Check if user_id column exists (handle both 'id' and 'user_id')
+    // Check which ID column exists
     $stmt = $conn->prepare("SELECT * FROM users WHERE username = ? AND role = ?");
     $stmt->bind_param("ss", $uname, $role);
     $stmt->execute();
     $user = $stmt->get_result()->fetch_assoc();
     
     if ($user) {
-        // Check which ID column exists
         $user_id_field = isset($user['user_id']) ? 'user_id' : 'id';
         $user_id = $user[$user_id_field];
         
-        if ($pass === $user['password']) {
+        // IMPORTANT: Use password_verify() for bcrypt hashes
+        if (password_verify($pass, $user['password'])) {
             // SUCCESSFUL LOGIN - Log it
             $_SESSION['user'] = $user['username'];
             $_SESSION['role'] = $user['role'];
             $_SESSION['uid']  = $user_id;
             
+            $device_info = getDeviceInfo();
             // Log successful login
             logUserAction($conn, $user_id, 'login', "Successful login from {$device_info['device_type']} using {$device_info['browser']} on {$device_info['os']}");
             
