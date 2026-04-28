@@ -1,5 +1,5 @@
 <?php
-session_start();
+// No session_start() here - config.php already does it
 require_once 'config.php';
 
 // Redirect if already logged in
@@ -24,6 +24,7 @@ if ($userCount > 0) {
 
 $error = '';
 $success = '';
+$redirect = false;
 
 // Function to get device info
 function getDeviceInfo() {
@@ -75,61 +76,67 @@ function getDeviceInfo() {
     ];
 }
 
-// Handle registration via POST (for the API call)
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'] === 'XMLHttpRequest') {
-    header('Content-Type: application/json');
-    
+// Function to hash password using PHP bcrypt
+function hashPassword($password) {
+    return password_hash($password, PASSWORD_BCRYPT, ['cost' => 10]);
+}
+
+// Handle form submission
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $username = trim($_POST['username'] ?? '');
-    $password = trim($_POST['password'] ?? ''); // This is already bcrypt hashed from client
-    $role = 'admin'; // First user is always admin
+    $password = trim($_POST['password'] ?? '');
+    $role = 'admin';
     
     if (empty($username) || empty($password)) {
-        echo json_encode(['success' => false, 'error' => 'Username and password are required']);
-        exit;
-    }
-    
-    if (strlen($username) < 3) {
-        echo json_encode(['success' => false, 'error' => 'Username must be at least 3 characters']);
-        exit;
-    }
-    
-    // Check if any user already exists (double-check)
-    $checkCount = $conn->query("SELECT COUNT(*) as count FROM users")->fetch_assoc()['count'];
-    if ($checkCount > 0) {
-        echo json_encode(['success' => false, 'error' => 'Admin already registered. Please login.']);
-        exit;
-    }
-    
-    // Check if username already exists
-    $stmt = $conn->prepare("SELECT user_id FROM users WHERE username = ?");
-    $stmt->bind_param("s", $username);
-    $stmt->execute();
-    if ($stmt->get_result()->num_rows > 0) {
-        echo json_encode(['success' => false, 'error' => 'Username already exists']);
-        exit;
-    }
-    $stmt->close();
-    
-    // Insert the admin user with the already-hashed password (from bcryptjs)
-    $stmt = $conn->prepare("INSERT INTO users (username, password, role) VALUES (?, ?, ?)");
-    $stmt->bind_param("sss", $username, $password, $role);
-    
-    if ($stmt->execute()) {
-        $user_id = $conn->insert_id;
-        
-        // Log the registration
-        $device_info = getDeviceInfo();
-        $logStmt = $conn->prepare("INSERT INTO user_logs (user_id, action, ip_address, user_agent, device_type, browser, os, details) VALUES (?, 'register', ?, ?, ?, ?, ?, ?)");
-        $logStmt->bind_param("issssss", $user_id, $device_info['ip_address'], $device_info['user_agent'], $device_info['device_type'], $device_info['browser'], $device_info['os'], "First admin user created: $username");
-        $logStmt->execute();
-        $logStmt->close();
-        
-        echo json_encode(['success' => true, 'message' => 'Admin account created successfully!']);
+        $error = 'Username and password are required';
+    } elseif (strlen($username) < 3) {
+        $error = 'Username must be at least 3 characters';
+    } elseif (strlen($password) < 6) {
+        $error = 'Password must be at least 6 characters';
+    } elseif (!preg_match('/[A-Z]/', $password)) {
+        $error = 'Password must contain at least one uppercase letter';
+    } elseif (!preg_match('/[0-9]/', $password)) {
+        $error = 'Password must contain at least one number';
     } else {
-        echo json_encode(['success' => false, 'error' => 'Failed to create admin: ' . $stmt->error]);
+        // Check if any user already exists (double-check)
+        $checkCount = $conn->query("SELECT COUNT(*) as count FROM users")->fetch_assoc()['count'];
+        if ($checkCount > 0) {
+            $error = 'Admin already registered. Please login.';
+        } else {
+            // Check if username already exists
+            $stmt = $conn->prepare("SELECT user_id FROM users WHERE username = ?");
+            $stmt->bind_param("s", $username);
+            $stmt->execute();
+            if ($stmt->get_result()->num_rows > 0) {
+                $error = 'Username already exists';
+            } else {
+                // Hash the password using PHP bcrypt
+                $hashedPassword = hashPassword($password);
+                
+                // Insert the admin user
+                $stmt = $conn->prepare("INSERT INTO users (username, password, role) VALUES (?, ?, ?)");
+                $stmt->bind_param("sss", $username, $hashedPassword, $role);
+                
+                if ($stmt->execute()) {
+                    $user_id = $conn->insert_id;
+                    
+                    // Log the registration - FIXED VERSION
+                    $device_info = getDeviceInfo();
+                    
+                    // Use a simple INSERT query instead of prepared statement to avoid reference issues
+                    $logQuery = "INSERT INTO user_logs (user_id, action, ip_address, user_agent, device_type, browser, os, details) 
+                                 VALUES ($user_id, 'register', '{$device_info['ip_address']}', '{$device_info['user_agent']}', '{$device_info['device_type']}', '{$device_info['browser']}', '{$device_info['os']}', 'First admin user created: $username')";
+                    $conn->query($logQuery);
+                    
+                    $success = 'Admin account created successfully! Redirecting to login...';
+                    $redirect = true;
+                } else {
+                    $error = 'Failed to create admin: ' . $stmt->error;
+                }
+            }
+            $stmt->close();
+        }
     }
-    $stmt->close();
-    exit;
 }
 ?>
 
@@ -140,8 +147,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_SERVER['HTTP_X_REQUESTED_WI
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>WaterGuard — Admin Registration</title>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
-<!-- bcryptjs for client-side password hashing -->
-<script src="https://cdn.jsdelivr.net/npm/bcryptjs@2.4.3/dist/bcrypt.min.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{--surface:#1e293b;--border:#334155;--text:#f1f5f9;--muted:#94a3b8;--user:#3b82f6;--manager:#10b981;--admin:#8b5cf6;}
@@ -160,7 +165,6 @@ body {
   position: relative;
 }
 
-/* Light overlay for text readability */
 body::before {
   content: '';
   position: fixed;
@@ -327,35 +331,11 @@ input::placeholder {
   font-family: inherit;
   background: linear-gradient(135deg, #3b82f6, #2563eb);
   color: #fff;
-  position: relative;
-  overflow: hidden;
 }
 
-.btn-register:hover:not(:disabled) {
+.btn-register:hover {
   transform: translateY(-2px);
   box-shadow: 0 6px 20px rgba(59, 130, 246, 0.4);
-}
-
-.btn-register:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-  transform: none;
-}
-
-.btn-register .spinner {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  border: 2px solid rgba(255,255,255,0.3);
-  border-top-color: white;
-  border-radius: 50%;
-  animation: spin 0.6s linear infinite;
-  margin-right: 8px;
-  vertical-align: middle;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
 }
 
 .error {
@@ -393,15 +373,6 @@ input::placeholder {
   color: rgba(255,255,255,0.6);
 }
 
-.info-text a {
-  color: #60a5fa;
-  text-decoration: none;
-}
-
-.info-text a:hover {
-  text-decoration: underline;
-}
-
 .requirements {
   font-size: 0.7rem;
   color: rgba(255,255,255,0.5);
@@ -428,7 +399,7 @@ input::placeholder {
 </style>
 </head>
 <body>
-<div class="form-card">
+<div class="form-card" id="formCard">
   <div class="logo">
     <img src="WaterleakLG.png" alt="WaterGuard Logo">
   </div>
@@ -440,15 +411,27 @@ input::placeholder {
     <p>No users found in the system. Please create the initial administrator account. This account will have full system access.</p>
   </div>
   
-  <div id="error-message" style="display:none;" class="error"></div>
-  <div id="success-message" style="display:none;" class="success"></div>
+  <?php if ($error): ?>
+    <div class="error">⚠️ <?= htmlspecialchars($error) ?></div>
+  <?php endif; ?>
   
-  <form id="registerForm">
+  <?php if ($success): ?>
+    <div class="success">✅ <?= htmlspecialchars($success) ?></div>
+    <script>
+        // Auto redirect to login page after 2 seconds
+        setTimeout(function() {
+            window.location.href = 'login.php';
+        }, 2000);
+    </script>
+  <?php endif; ?>
+  
+  <?php if (!$success): ?>
+  <form method="POST" id="registerForm">
     <label>👤 Username</label>
-    <input type="text" id="username" required autofocus placeholder="Enter admin username" minlength="3">
+    <input type="text" name="username" id="username" required autofocus placeholder="Enter admin username" minlength="3">
     
     <label>🔒 Password</label>
-    <input type="password" id="password" required placeholder="Choose a strong password">
+    <input type="password" name="password" id="password" required placeholder="Choose a strong password">
     <div class="password-strength">
       <div class="strength-bar">
         <div class="strength-fill" id="strengthFill"></div>
@@ -468,6 +451,7 @@ input::placeholder {
       Create Admin Account
     </button>
   </form>
+  <?php endif; ?>
   
   <div class="info-text">
     ⚠️ This registration is only available when no users exist in the system.
@@ -475,161 +459,81 @@ input::placeholder {
 </div>
 
 <script>
-// Password strength checker
+// Password strength checker (client-side only for UX, no hashing)
 const passwordInput = document.getElementById('password');
-const strengthFill = document.getElementById('strengthFill');
-const strengthText = document.getElementById('strengthText');
-const reqLength = document.getElementById('req-length');
-const reqUpper = document.getElementById('req-upper');
-const reqNumber = document.getElementById('req-number');
+if (passwordInput) {
+    const strengthFill = document.getElementById('strengthFill');
+    const strengthText = document.getElementById('strengthText');
+    const reqLength = document.getElementById('req-length');
+    const reqUpper = document.getElementById('req-upper');
+    const reqNumber = document.getElementById('req-number');
 
-function checkPasswordStrength(password) {
-    let strength = 0;
-    const checks = {
-        length: password.length >= 6,
-        upper: /[A-Z]/.test(password),
-        number: /[0-9]/.test(password)
-    };
-    
-    // Update requirement indicators
-    if (checks.length) {
-        reqLength.className = 'requirement-met';
-        strength++;
-    } else {
-        reqLength.className = 'requirement-unmet';
-    }
-    
-    if (checks.upper) {
-        reqUpper.className = 'requirement-met';
-        strength++;
-    } else {
-        reqUpper.className = 'requirement-unmet';
-    }
-    
-    if (checks.number) {
-        reqNumber.className = 'requirement-met';
-        strength++;
-    } else {
-        reqNumber.className = 'requirement-unmet';
-    }
-    
-    // Update strength bar
-    let width = (strength / 3) * 100;
-    strengthFill.style.width = width + '%';
-    
-    if (strength === 0) {
-        strengthFill.style.background = '#ef4444';
-        strengthText.innerHTML = '❌ Very Weak';
-        strengthText.style.color = '#fca5a5';
-    } else if (strength === 1) {
-        strengthFill.style.background = '#f59e0b';
-        strengthText.innerHTML = '⚠️ Weak';
-        strengthText.style.color = '#fcd34d';
-    } else if (strength === 2) {
-        strengthFill.style.background = '#3b82f6';
-        strengthText.innerHTML = '👍 Good';
-        strengthText.style.color = '#93c5fd';
-    } else {
-        strengthFill.style.background = '#22c55e';
-        strengthText.innerHTML = '✅ Strong';
-        strengthText.style.color = '#86efac';
-    }
-    
-    return strength === 3;
-}
-
-passwordInput.addEventListener('input', function() {
-    checkPasswordStrength(this.value);
-});
-
-// Handle form submission
-document.getElementById('registerForm').addEventListener('submit', async function(e) {
-    e.preventDefault();
-    
-    const username = document.getElementById('username').value.trim();
-    const password = document.getElementById('password').value;
-    const registerBtn = document.getElementById('registerBtn');
-    const errorDiv = document.getElementById('error-message');
-    const successDiv = document.getElementById('success-message');
-    
-    // Hide previous messages
-    errorDiv.style.display = 'none';
-    successDiv.style.display = 'none';
-    
-    // Validate
-    if (username.length < 3) {
-        showError('Username must be at least 3 characters');
-        return;
-    }
-    
-    if (password.length < 6) {
-        showError('Password must be at least 6 characters');
-        return;
-    }
-    
-    // Check password strength
-    if (!checkPasswordStrength(password)) {
-        showError('Please meet all password requirements');
-        return;
-    }
-    
-    // Disable button and show loading state
-    registerBtn.disabled = true;
-    const originalText = registerBtn.innerHTML;
-    registerBtn.innerHTML = '<span class="spinner"></span> Creating Admin Account...';
-    
-    try {
-        // Hash the password using bcryptjs (client-side)
-        const salt = bcrypt.genSaltSync(10);
-        const hashedPassword = bcrypt.hashSync(password, salt);
+    function checkPasswordStrength(password) {
+        let strength = 0;
+        const checks = {
+            length: password.length >= 6,
+            upper: /[A-Z]/.test(password),
+            number: /[0-9]/.test(password)
+        };
         
-        // Send to server
-        const formData = new URLSearchParams();
-        formData.append('username', username);
-        formData.append('password', hashedPassword);
-        
-        const response = await fetch('admin_register.php', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'X-Requested-With': 'XMLHttpRequest'
-            },
-            body: formData
-        });
-        
-        const data = await response.json();
-        
-        if (data.success) {
-            // Show success message
-            successDiv.textContent = '✅ ' + data.message + ' Redirecting to login...';
-            successDiv.style.display = 'block';
-            
-            // Redirect to login page after 2 seconds
-            setTimeout(() => {
-                window.location.href = 'login.php';
-            }, 2000);
+        // Update requirement indicators
+        if (checks.length) {
+            reqLength.className = 'requirement-met';
+            strength++;
         } else {
-            showError(data.error || 'Registration failed');
-            registerBtn.disabled = false;
-            registerBtn.innerHTML = originalText;
+            reqLength.className = 'requirement-unmet';
         }
-    } catch (error) {
-        console.error('Error:', error);
-        showError('An error occurred. Please try again.');
-        registerBtn.disabled = false;
-        registerBtn.innerHTML = originalText;
+        
+        if (checks.upper) {
+            reqUpper.className = 'requirement-met';
+            strength++;
+        } else {
+            reqUpper.className = 'requirement-unmet';
+        }
+        
+        if (checks.number) {
+            reqNumber.className = 'requirement-met';
+            strength++;
+        } else {
+            reqNumber.className = 'requirement-unmet';
+        }
+        
+        // Update strength bar
+        let width = (strength / 3) * 100;
+        if (strengthFill) strengthFill.style.width = width + '%';
+        
+        if (strength === 0) {
+            if (strengthFill) strengthFill.style.background = '#ef4444';
+            if (strengthText) {
+                strengthText.innerHTML = '❌ Very Weak';
+                strengthText.style.color = '#fca5a5';
+            }
+        } else if (strength === 1) {
+            if (strengthFill) strengthFill.style.background = '#f59e0b';
+            if (strengthText) {
+                strengthText.innerHTML = '⚠️ Weak';
+                strengthText.style.color = '#fcd34d';
+            }
+        } else if (strength === 2) {
+            if (strengthFill) strengthFill.style.background = '#3b82f6';
+            if (strengthText) {
+                strengthText.innerHTML = '👍 Good';
+                strengthText.style.color = '#93c5fd';
+            }
+        } else {
+            if (strengthFill) strengthFill.style.background = '#22c55e';
+            if (strengthText) {
+                strengthText.innerHTML = '✅ Strong';
+                strengthText.style.color = '#86efac';
+            }
+        }
+        
+        return strength === 3;
     }
-});
 
-function showError(message) {
-    const errorDiv = document.getElementById('error-message');
-    errorDiv.textContent = '⚠️ ' + message;
-    errorDiv.style.display = 'block';
-    
-    // Auto-hide after 5 seconds
-    setTimeout(() => {
-        errorDiv.style.display = 'none';
-    }, 5000);
+    passwordInput.addEventListener('input', function() {
+        checkPasswordStrength(this.value);
+    });
 }
 </script>
 </body>
