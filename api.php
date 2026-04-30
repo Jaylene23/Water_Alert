@@ -170,6 +170,11 @@ switch($action) {
             sendResponse(false, [], 'Username and password are required');
         }
         
+        // Add password length validation
+        if (strlen($pass) < 6) {
+            sendResponse(false, [], 'Password must be at least 6 characters');
+        }
+        
         if (!in_array($role, ['admin', 'manager', 'user'])) {
             sendResponse(false, [], 'Invalid role');
         }
@@ -185,12 +190,59 @@ switch($action) {
         }
         $check->close();
         
+        // 🔐 HASH THE PASSWORD using bcrypt (works with both plain text and already hashed passwords)
+        // If password is already a bcrypt hash (starts with $2y$ or $2a$), don't re-hash it
+        if (strpos($pass, '$2y$') === 0 || strpos($pass, '$2a$') === 0) {
+            // Password is already hashed (from client-side bcrypt)
+            $hashedPassword = $pass;
+        } else {
+            // Password is plain text - hash it with bcrypt
+            $hashedPassword = password_hash($pass, PASSWORD_BCRYPT, ['cost' => 10]);
+        }
+        
         $stmt = $conn->prepare("INSERT INTO users (username, password, role) VALUES (?, ?, ?)");
-        $stmt->bind_param("sss", $uname, $pass, $role);
+        $stmt->bind_param("sss", $uname, $hashedPassword, $role);
         if ($stmt->execute()) {
             sendResponse(true);
         } else {
             sendResponse(false, [], 'Insert failed: ' . $stmt->error);
+        }
+        $stmt->close();
+        break;
+        
+    case 'update_password':
+        if (!function_exists('isAdmin') || !isAdmin()) {
+            sendResponse(false, [], 'Forbidden - Admin access required');
+        }
+        
+        $targetUserId = (int)($_POST['user_id'] ?? 0);
+        $newPassword = trim($_POST['new_password'] ?? '');
+        
+        if ($targetUserId <= 0) {
+            sendResponse(false, [], 'Invalid user ID');
+        }
+        
+        if (empty($newPassword) || strlen($newPassword) < 6) {
+            sendResponse(false, [], 'Password must be at least 6 characters');
+        }
+        
+        // 🔐 HASH THE NEW PASSWORD using bcrypt
+        // Check if password is already hashed (from client-side bcrypt)
+        if (strpos($newPassword, '$2y$') === 0 || strpos($newPassword, '$2a$') === 0) {
+            // Password is already hashed
+            $hashedPassword = $newPassword;
+        } else {
+            // Password is plain text - hash it
+            $hashedPassword = password_hash($newPassword, PASSWORD_BCRYPT, ['cost' => 10]);
+        }
+        
+        $stmt = $conn->prepare("UPDATE users SET password = ? WHERE user_id = ?");
+        $stmt->bind_param("si", $hashedPassword, $targetUserId);
+        
+        if ($stmt->execute()) {
+            sendResponse(true);
+        } else {
+            sendResponse(false, [], 'Update failed: ' . $stmt->error);
         }
         $stmt->close();
         break;

@@ -329,7 +329,10 @@ function loadUsers(){
         <td><strong>${escapeHtml(u.username)}</strong></td>
         <td><span class="badge badge-${u.role}">${u.role}</span></td>
         <td style="font-size:.8rem;color:var(--muted)">${new Date(u.created_at).toLocaleString()}</td>
-        <td><button class="btn btn-danger" onclick="deleteUser(${u.user_id},'${escapeHtml(u.username)}')">Delete</button></td>
+        <td>
+          <button class="btn btn-danger" onclick="deleteUser(${u.user_id},'${escapeHtml(u.username)}')">Delete</button>
+          <button class="btn btn-primary" onclick="resetUserPassword(${u.user_id},'${escapeHtml(u.username)}')" style="margin-left: 5px;">Reset PW</button>
+        </td>
       </tr>
     `).join('');
   }).catch(err => {
@@ -369,22 +372,69 @@ function loadUserLogs(){
   });
 }
 
+// SIMPLE: Create User - Send plain password, server will hash it
 function createUser(){
   const uname = document.getElementById('nu-user').value.trim();
   const pass = document.getElementById('nu-pass').value.trim();
   const role = document.getElementById('nu-role').value;
-  if (!uname || !pass) { toast('⚠️ Fill in all fields'); return; }
+  
+  if (!uname || !pass) { 
+    toast('⚠️ Fill in all fields'); 
+    return; 
+  }
+  
+  if (pass.length < 6) {
+    toast('⚠️ Password must be at least 6 characters');
+    return;
+  }
+  
+  // Send plain password - api.php will hash it with bcrypt
   post(`action=create_user&username=${encodeURIComponent(uname)}&password=${encodeURIComponent(pass)}&new_role=${role}`)
   .then(d => {
     if (d.success) {
       toast('✅ User created!');
       document.getElementById('nu-user').value = '';
       document.getElementById('nu-pass').value = '';
-      loadUsers(); loadRoleBreakdown(); loadStats();
-    } else toast('❌ ' + (d.error || 'Error'));
+      loadUsers(); 
+      loadRoleBreakdown(); 
+      loadStats();
+    } else {
+      toast('❌ ' + (d.error || 'Error'));
+    }
   }).catch(err => {
     console.error('Error creating user:', err);
     toast('❌ Error creating user');
+  });
+}
+
+// SIMPLE: Reset User Password - Send plain password, server will hash it
+function resetUserPassword(userId, username) {
+  const newPassword = prompt(`Enter new password for user "${username}":\n(Minimum 6 characters)`);
+  
+  if (!newPassword) {
+    return;
+  }
+  
+  if (newPassword.length < 6) {
+    toast('❌ Password must be at least 6 characters');
+    return;
+  }
+  
+  toast('🔄 Updating password...');
+  
+  // Send plain password - api.php will hash it with bcrypt
+  post(`action=update_password&user_id=${userId}&new_password=${encodeURIComponent(newPassword)}`)
+  .then(d => {
+    if (d.success) {
+      toast(`✅ Password updated for ${username}`);
+      loadUsers();
+    } else {
+      toast('❌ ' + (d.error || 'Error updating password'));
+    }
+  })
+  .catch(err => {
+    console.error('Error:', err);
+    toast('❌ Error updating password');
   });
 }
 
